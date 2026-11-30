@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Masuk - Akreva</title><link rel="icon" href="gambar/logo-icon.png">
+<script src="auth.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;display:grid;place-items:center;font-family:Inter,"Segoe UI",system-ui,sans-serif;background:linear-gradient(135deg,#7a0c2e 0%,#5a2a55 55%,#3d5a96 100%);padding:20px}
+.card{background:#fff;border-radius:24px;padding:40px;width:min(440px,100%);box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.logo{display:block;width:96px;height:96px;object-fit:contain;margin:0 auto 12px}
+h1{text-align:center;font-size:26px;letter-spacing:4px;color:#7a0c2e}
+.sub{text-align:center;color:#7a0c2e;margin:6px 0 26px;font-size:16px}
+label{display:block;color:#7a0c2e;font-size:16px;margin-bottom:16px}
+input[type=text],input[type=password]{display:block;width:100%;margin-top:6px;padding:14px 16px;font-size:18px;border:1px solid #f0cfd4;border-radius:10px;font-family:inherit}
+input:focus{outline:2px solid #7a0c2e;border-color:transparent}
+.tampil{display:flex;align-items:center;gap:8px;font-size:15px;margin:-6px 0 18px;color:#555}
+button{width:100%;padding:16px;font-size:20px;font-weight:700;border:0;border-radius:10px;color:#fff;cursor:pointer;background:linear-gradient(90deg,#7a0c2e,#3d5a96)}
+button:disabled{opacity:.55;cursor:not-allowed}
+.err{color:#dc2626;font-size:15px;min-height:20px;margin-bottom:12px;text-align:center}
+.bantuan{text-align:center;color:#777;font-size:14px;margin-top:18px}
+</style></head><body>
+<form class="card" id="f" novalidate>
+  <img class="logo" src="gambar/logo-icon.png" alt="Logo Akreva">
+  <h1>AKREVA</h1><p class="sub">Masuk untuk melanjutkan</p>
+  <label>Nama pengguna<input type="text" id="u" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus></label>
+  <label>Kata sandi<input type="password" id="p" autocomplete="current-password"></label>
+  <label class="tampil"><input type="checkbox" id="t"> Tampilkan kata sandi</label>
+  <div class="err" id="e" role="alert"></div>
+  <button id="b">Masuk</button>
+  <p class="bantuan">Belum punya akun atau lupa kata sandi? Hubungi administrator.</p>
+</form>
+<script>
+const $ = (i) => document.getElementById(i);
+const GAGAL = "akreva_gagal", BATAS = 5, TUNGGU = 30; // 5x salah -> tunggu 30 detik
+
+$("t").onchange = () => { $("p").type = $("t").checked ? "text" : "password"; };
+
+const baca = () => { try { return JSON.parse(localStorage.getItem(GAGAL) || "{}"); } catch (e) { return {}; } };
+const simpan = (o) => { try { localStorage.setItem(GAGAL, JSON.stringify(o)); } catch (e) {} };
+
+let timer = null;
+function cekTunggu() {
+  const sisa = Math.ceil(((baca().sampai || 0) - Date.now()) / 1000);
+  if (sisa > 0) {
+    $("b").disabled = true; $("e").textContent = `Terlalu banyak percobaan. Coba lagi dalam ${sisa} detik.`;
+    clearTimeout(timer); timer = setTimeout(cekTunggu, 1000); return true;
+  }
+  if ($("b").disabled) { $("b").disabled = false; $("e").textContent = ""; }
+  return false;
+}
+cekTunggu();
+
+$("f").onsubmit = (ev) => {
+  ev.preventDefault();
+  if (cekTunggu()) return;
+  $("e").textContent = "";
+  const hasil = Auth.attempt($("u").value, $("p").value);
+  if (!hasil.ok) {
+    const g = baca(), n = (g.n || 0) + 1;
+    simpan(n >= BATAS ? { n: 0, sampai: Date.now() + TUNGGU * 1000 } : { n });
+    $("e").textContent = hasil.error; $("p").value = ""; $("p").focus();
+    cekTunggu();
+    if (!$("b").disabled) $("e").textContent = hasil.error;
+    return;
+  }
+  simpan({});
+  Auth.login(hasil.sesi);           // simpan sesi + catat "Login" di Log Aktivitas
+  location.replace("index.html");   // replace: tombol Back tidak kembali ke halaman login
+};
+</script>
+</body>
+</html>
