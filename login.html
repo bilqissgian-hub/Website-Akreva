@@ -49,21 +49,22 @@ function cekTunggu() {
 }
 cekTunggu();
 
-$("f").onsubmit = (ev) => {
+$("f").onsubmit = async (ev) => {
   ev.preventDefault();
   if (cekTunggu()) return;
   $("e").textContent = "";
-  const hasil = Auth.attempt($("u").value, $("p").value);
+  $("b").disabled = true;
+  const hasil = await Auth.attempt($("u").value, $("p").value);
   if (!hasil.ok) {
     const g = baca(), n = (g.n || 0) + 1;
     simpan(n >= BATAS ? { n: 0, sampai: Date.now() + TUNGGU * 1000 } : { n });
     $("e").textContent = hasil.error; $("p").value = ""; $("p").focus();
+    $("b").disabled = false;
     cekTunggu();
     if (!$("b").disabled) $("e").textContent = hasil.error;
     return;
   }
   simpan({});
-  Auth.login(hasil.sesi);           // simpan sesi + catat "Login" di Log Aktivitas
   location.replace("index.html");   // replace: tombol Back tidak kembali ke halaman login
 };
 </script>

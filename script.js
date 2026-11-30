@@ -176,6 +176,7 @@ function makeSeed() {
 // Data lama (sebelum ada Daftar Dokter & kata sandi) dirapikan otomatis, tanpa menghapus apa pun
 function migrate(d) {
   d.patients = d.patients || []; d.users = d.users || []; d.logs = d.logs || [];
+  d.settings = d.settings || {};
   d.users.forEach((u) => { if (!("pw" in u)) u.pw = null; });
   if (!Array.isArray(d.doctors)) {
     // 1) dokter diambil dari pengguna berperan Dokter (cara lama), pengguna aslinya tetap ada
@@ -198,7 +199,17 @@ function loadDB() {
   try { localStorage.setItem(KEY, JSON.stringify(d)); } catch (e) {}
   return d;
 }
-function saveDB() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) {} }
+let saveQueue = Promise.resolve();
+function saveDB() {
+  const snapshot = JSON.parse(JSON.stringify(db));
+  try { localStorage.setItem(KEY, JSON.stringify(snapshot)); } catch (e) {
+    console.error("Cache database lokal gagal disimpan:", e);
+  }
+  saveQueue = saveQueue.then(() => Auth.saveDatabase(snapshot, Auth.databaseRevision)).catch((error) => {
+    console.error("Database bersama gagal disimpan:", error);
+    toast(error.message || "Gagal menyimpan ke database bersama.");
+  });
+}
 let db = loadDB();
 
 function addLog(aksi, detail) {
@@ -968,3 +979,4 @@ $$(".overlay").forEach((o) => o.addEventListener("mousedown", (e) => {
 }));
 
 renderAudit();
+if (Auth.databaseNeedsInitialization) saveDB();

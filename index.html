@@ -15,6 +15,9 @@
   <link rel="icon" href="gambar/logo-icon.png" />
 </head>
 <body>
+  <div id="startupError" hidden style="position:fixed;inset:0;z-index:99999;background:#fff;padding:32px;font:16px/1.5 system-ui;color:#7a0c2e">
+    <h1>Akreva belum dapat dibuka</h1><p id="startupErrorText"></p>
+  </div>
 
   <!-- ===== Ikon SVG ===== -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -449,18 +452,41 @@
 
   <div class="toast" id="toast" hidden></div>
   
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-  <script src="script.js"></script>
-  <script src="extras.js"></script>
-  <script src="laporan.js"></script>
-  <script src="usia.js"></script>
-  <script src="beranda.js"></script>
-  <script src="tabel_peta.js"></script>
-  <script src="kode_icd.js"></script>
-  <script src="dropdown_cari.js"></script>
-  <script src="tanya_ai.js"></script>
-  <script src="notifikasi.js"></script>
+  <script>
+    (async function () {
+      try {
+        await Auth.ready;
+        if (!Auth.user()) { location.replace("login.html"); return; }
+        await Auth.loadDatabase();
+        const files = [
+          "https://accounts.google.com/gsi/client",
+          "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js",
+          "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js",
+          "script.js", "extras.js", "laporan.js", "usia.js", "beranda.js",
+          "tabel_peta.js", "kode_icd.js", "dropdown_cari.js", "tanya_ai.js", "notifikasi.js"
+        ];
+        for (const src of files) {
+          await new Promise((resolve, reject) => {
+            const script = document.createElement("script");
+            script.src = src;
+            script.onload = resolve;
+            script.onerror = () => reject(new Error("Gagal memuat " + src));
+            document.body.appendChild(script);
+          });
+        }
+        Auth.updateUI();
+        document.getElementById("authHide").remove();
+      } catch (error) {
+        console.error("Akreva startup failed:", error);
+        Array.from(document.body.children).forEach((element) => {
+          if (element.id !== "startupError") element.hidden = true;
+        });
+        document.getElementById("startupErrorText").textContent =
+          error.message + " Periksa konfigurasi Supabase/Vercel dan koneksi internet, lalu muat ulang halaman.";
+        document.getElementById("startupError").hidden = false;
+        document.documentElement.style.visibility = "visible";
+      }
+    })();
+  </script>
 </body>
 </html>

@@ -3,10 +3,43 @@
    ===================================================== */
 const GMAIL_CLIENT_ID = ""; // opsional: isi Client ID OAuth agar email terkirim langsung lewat Gmail API
 
-/* ---------- Penyimpanan PDF permanen (IndexedDB) ---------- */
+/* ---------- Penyimpanan PDF privat bersama (Supabase Storage) ---------- */
 const _idb = new Promise((ok, no) => { const r = indexedDB.open("akreva_files", 1); r.onupgradeneeded = () => r.result.createObjectStore("f"); r.onsuccess = () => ok(r.result); r.onerror = no; });
-const fput = async (k, b) => { const d = await _idb; return new Promise((ok) => { const t = d.transaction("f", "readwrite"); t.objectStore("f").put(b, k); t.oncomplete = ok; }); };
-const fget = async (k) => { const d = await _idb; return new Promise((ok) => { const q = d.transaction("f").objectStore("f").get(k); q.onsuccess = () => ok(q.result); }); };
+const fput = async (k, b) => {
+  const response = await fetch("/api/files", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "upload-url", key: k }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "Gagal menyiapkan unggahan PDF.");
+  const uploaded = await fetch(result.url, {
+    method: "PUT",
+    headers: { "Content-Type": "application/pdf", "x-upsert": "true" },
+    body: b,
+  });
+  if (!uploaded.ok) throw new Error("Gagal mengunggah PDF ke penyimpanan bersama.");
+};
+const fget = async (k) => {
+  const response = await fetch("/api/files", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "download-url", key: k }),
+  });
+  const result = await response.json();
+  if (response.status === 404) {
+    const d = await _idb;
+    const legacy = await new Promise((ok, no) => {
+      const q = d.transaction("f").objectStore("f").get(k);
+      q.onsuccess = () => ok(q.result);
+      q.onerror = () => no(q.error);
+    });
+    if (legacy) await fput(k, legacy);
+    return legacy;
+  }
+  if (!response.ok) throw new Error(result.error || "Gagal mengambil PDF.");
+  const downloaded = await fetch(result.url);
+  if (!downloaded.ok) throw new Error("PDF bersama gagal diunduh.");
+  return downloaded.blob();
+};
 const relink = (id, fn) => { const o = F(id), n = o.cloneNode(true); o.replaceWith(n); n.addEventListener("click", fn); return n; };
 
 /* ---------- Kelengkapan: Y harus ada PDF, TDD dihitung lengkap ---------- */
@@ -37,21 +70,28 @@ function renderDocs() {
     const f = e.target.files[0]; e.target.value = "";
     if (!f || !pendingDoc) return;
     const m = checkPdf(f); if (m) return toast(m);
-    await fput(editId + "|" + pendingDoc, f);
-    draft[pendingDoc] = { val: "Y", file: { name: f.name, size: f.size } };
-    renderDocs();
+    try {
+      await fput(editId + "|" + pendingDoc, f);
+      draft[pendingDoc] = { val: "Y", file: { name: f.name, size: f.size } };
+      renderDocs();
+    } catch (error) { toast(error.message); }
   }); }
 F("docList").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-preview]"); if (!b) return;
-  const blob = await fget(editId + "|" + b.dataset.preview);
-  blob ? window.open(URL.createObjectURL(blob), "_blank") : toast("File PDF tidak ditemukan");
+  try {
+    const blob = await fget(editId + "|" + b.dataset.preview);
+    blob ? window.open(URL.createObjectURL(blob), "_blank") : toast("File PDF tidak ditemukan");
+  } catch (error) { toast(error.message); }
 });
 // General Consent saat Tambah Pasien -> simpan file
-F("formPasien").addEventListener("submit", () => {
+F("formPasien").addEventListener("submit", async () => {
   if (mode !== "add") return;
   const f = F("fConsent").files[0];
   const p = db.patients.find((x) => x.rm === F("fRm").value.trim());
-  if (f && p && p.docs["General Consent"] && Date.now() - p.id < 3000) fput(p.id + "|General Consent", f);
+  if (f && p && p.docs["General Consent"] && Date.now() - p.id < 3000) {
+    try { await fput(p.id + "|General Consent", f); }
+    catch (error) { toast(error.message); }
+  }
 });
 
 /* ---------- Gmail ---------- */
@@ -97,8 +137,13 @@ relink("btnEmail", async () => {
 
 /* ---------- Pengaturan & Profil RS ---------- */
 const RS_F = [["nama", "Nama Rumah Sakit"], ["kelas", "Kelas Rumah Sakit"], ["jenis", "Jenis Rumah Sakit"], ["direktur", "Direktur"], ["alamat", "Alamat"], ["telp", "No. Telp"]];
-let RS = { nama: "RSUD Nyi Ageng Serang", kelas: "C", jenis: "Rumah Sakit Umum", direktur: "Dr. drg. Theodola Baning Rahayujati, M.Kes.", alamat: "Jalan Sentolo-Muntilan KM 0,3, Bantar Kulon, Banguncipto, Kecamatan Sentolo, Kabupaten Kulon Progo, Daerah Istimewa Yogyakarta 55664", telp: "(0274) 2890651" };
-try { Object.assign(RS, JSON.parse(localStorage.getItem("akreva_rs") || "{}")); } catch (e) {}
+const RS_DEFAULT = { nama: "RSUD Nyi Ageng Serang", kelas: "C", jenis: "Rumah Sakit Umum", direktur: "Dr. drg. Theodola Baning Rahayujati, M.Kes.", alamat: "Jalan Sentolo-Muntilan KM 0,3, Bantar Kulon, Banguncipto, Kecamatan Sentolo, Kabupaten Kulon Progo, Daerah Istimewa Yogyakarta 55664", telp: "(0274) 2890651" };
+let RS = Object.assign({}, RS_DEFAULT, db.settings.RS || {});
+if (!db.settings.RS) {
+  try { RS = Object.assign(RS, JSON.parse(localStorage.getItem("akreva_rs") || "{}")); } catch (e) {}
+  db.settings.RS = RS;
+  saveDB();
+}
 
 document.body.insertAdjacentHTML("beforeend", `
 <main class="container" id="page-pengaturan" hidden><h1>Pengaturan</h1>
@@ -142,7 +187,7 @@ F("modalRS").addEventListener("click", (e) => {
   if (id === "rsSave") {
     const n = {}; RS_F.forEach(([k]) => (n[k] = F("rs_" + k).value.trim()));
     if (!n.nama) return toast("Nama rumah sakit wajib diisi");
-    RS = n; try { localStorage.setItem("akreva_rs", JSON.stringify(RS)); } catch (x) {}
+    RS = n; db.settings.RS = RS;
     addLog("Edit Profil RS", RS.nama); saveDB(); renderRS(false); toast("Profil rumah sakit disimpan");
   }
 });

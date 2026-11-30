@@ -1,26 +1,14 @@
 /* AKREVA - login dan sesi.
    Muat PALING ATAS di <head> pada login.html dan index.html.
 
-   Dua jenis akun yang boleh masuk:
-   1) Akun SISTEM bawaan (SISTEM di bawah) - selalu ada, tidak tampil di Manajemen Pengguna.
-   2) Akun yang dibuat di Manajemen Pengguna > Tambah Pengguna (berstatus Aktif dan sudah punya kata sandi).
-   Kata sandi tidak pernah disimpan polos: yang disimpan hanya hash SHA-256 + salt. */
+   Autentikasi dilakukan server-side; cookie sesi HttpOnly tidak dapat dibaca JavaScript. */
 (function () {
-  var KEY = "akunLogin";            // sesi login (localStorage)
-  var DBKEY = "akreva_v2";          // database aplikasi (localStorage)
-  var MAKS = 8 * 60 * 60 * 1000;    // sesi berlaku 8 jam
+  var DBKEY = "akreva_v2";
+  var MAKS = 8 * 60 * 60 * 1000;
   var RONDE = 1000;                 // pengulangan hash agar tebakan kata sandi lebih lambat
-  var BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-
-  // ===== AKUN SISTEM =====  username: admin   kata sandi: admin123
-  // Untuk mengganti kata sandi sistem, hitung hash baru: lihat bagian "Mengganti kata sandi sistem" di penjelasan.
-  var SISTEM = {
-    username: "admin", nama: "Administrator", peran: "Admin",
-    salt: "akreva-sistem-v1",
-    hash: "db02e9b50d88b9cc104f74ba3bf8156597d8002d44af99e65d2fac6f48d30245",
-  };
-
-  var halamanLogin = /login(\.html)?$/i.test(location.pathname);
+  var userAktif = null;
+  var revisionDB = null;
+  var databasePerluDiinisialisasi = false;
 
   /* ---------- SHA-256 (sinkron, jalan juga di file:// tanpa crypto.subtle) ---------- */
   function ror(x, n) { return (x >>> n) | (x << (32 - n)); }
@@ -71,116 +59,117 @@
     return Array.prototype.map.call(a, function (x) { return ("0" + x.toString(16)).slice(-2); }).join("");
   }
 
-  /* ---------- database (hanya dibaca/ditulis seperlunya) ---------- */
-  function bacaDB() { try { return JSON.parse(localStorage.getItem(DBKEY) || "null"); } catch (e) { return null; } }
-  function tulisDB(d) { try { localStorage.setItem(DBKEY, JSON.stringify(d)); } catch (e) {} }
-  function cariUser(username) {
-    var d = bacaDB();
-    return d && (d.users || []).filter(function (u) { return u.username === username; })[0];
+  function baca() { return userAktif; }
+  async function permintaan(url, options) {
+    var response = await fetch(url, Object.assign({ credentials: "same-origin", cache: "no-store" }, options || {}));
+    var body = await response.json().catch(function () { return {}; });
+    if (!response.ok) throw new Error(body.error || "Permintaan ke server gagal.");
+    return body;
   }
-  function waktu() {
-    var d = new Date(), p = function (n) { return ("0" + n).slice(-2); };
-    return d.getDate() + " " + BULAN[d.getMonth()] + " " + d.getFullYear() + ", " + p(d.getHours()) + "." + p(d.getMinutes()) + "." + p(d.getSeconds());
-  }
-  function catat(sesi, aksi, detail) {
-    var d = bacaDB(); if (!d) return;
-    if (aksi === "Login" && !sesi.sistem) {
-      (d.users || []).forEach(function (u) {
-        if (u.username === sesi.username) { u.loginSebelumnya = u.login || "-"; u.login = waktu(); } // simpan login sebelumnya untuk kartu akun
-      });
-    }
-    d.logs = d.logs || [];
-    d.logs.unshift({ t: waktu(), user: sesi.nama, aksi: aksi, detail: detail });
-    d.logs = d.logs.slice(0, 200);
-    tulisDB(d);
-  }
-
-  /* ---------- sesi ---------- */
-  // Kembalikan sesi yang masih sah, atau null (belum login / kedaluwarsa / rusak / akun sudah dinonaktifkan atau dihapus)
-  function baca() {
+  async function coba(username, pw) {
+    if (!String(username || "").trim() || !String(pw || "")) return { ok: false, error: "Isi username dan kata sandi." };
     try {
-      var s = JSON.parse(localStorage.getItem(KEY) || "null");
-      if (s && s.username && s.masuk && Date.now() - s.masuk < MAKS) {
-        if (s.sistem) { if (s.username === SISTEM.username) return s; }
-        else {
-          var u = cariUser(s.username);
-          if (u && u.status === "Aktif") { s.nama = u.nama; s.peran = u.peran; return s; } // peran/nama selalu mengikuti data terbaru
-        }
-      }
-      localStorage.removeItem(KEY);
-    } catch (e) {}
-    return null;
-  }
-
-  var SALAH = "Username atau kata sandi salah!";
-  // Periksa username + kata sandi. Tidak mengubah apa pun.
-  function coba(username, pw) {
-    username = String(username || "").trim().toLowerCase(); pw = String(pw || "");
-    if (!username || !pw) return { ok: false, error: "Isi username dan kata sandi." };
-    if (username === SISTEM.username) {
-      if (hashPw(pw, SISTEM.salt) !== SISTEM.hash) return { ok: false, error: SALAH };
-      return { ok: true, sesi: { username: SISTEM.username, nama: SISTEM.nama, peran: SISTEM.peran, sistem: true } };
+      var hasil = await permintaan("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: username, password: pw }),
+      });
+      userAktif = hasil.user;
+      return { ok: true, sesi: hasil.user };
+    } catch (error) {
+      return { ok: false, error: error.message };
     }
-    var u = cariUser(username);
-    if (!u || !u.pw || hashPw(pw, u.pw.salt) !== u.pw.hash) return { ok: false, error: SALAH };
-    // status baru diperiksa SETELAH kata sandi benar, supaya orang lain tidak bisa menebak username yang ada
-    if (u.status !== "Aktif") return { ok: false, error: "Akun Anda dinonaktifkan. Hubungi administrator." };
-    return { ok: true, sesi: { username: u.username, nama: u.nama, peran: u.peran, sistem: false } };
   }
-  function masuk(sesi) {
-    sesi.masuk = Date.now();
-    localStorage.setItem(KEY, JSON.stringify(sesi));
-    catat(sesi, "Login", "Masuk ke sistem Akreva");
-  }
-  function keluar() {
-    var s = baca();
-    if (s) {
-      if (typeof addLog === "function" && typeof saveDB === "function") { addLog("Logout", "Keluar dari sistem Akreva"); saveDB(); }
-      else catat(s, "Logout", "Keluar dari sistem Akreva");
-    }
-    try { localStorage.removeItem(KEY); } catch (e) {}
+  async function keluar() {
+    try { await permintaan("/api/auth/logout", { method: "POST" }); }
+    catch (error) { console.error("Logout gagal:", error); }
+    userAktif = null;
+    try { localStorage.removeItem(DBKEY); } catch (error) { console.error("Cache database lokal gagal dibersihkan:", error); }
     location.replace("login.html");
   }
+  async function muatDatabase() {
+    var result = await permintaan("/api/data");
+    revisionDB = result.revision;
+    var data = result.data;
+    if (!data) {
+      try { data = JSON.parse(localStorage.getItem(DBKEY) || "null"); } catch (error) { data = null; }
+      databasePerluDiinisialisasi = true;
+    }
+    if (data) localStorage.setItem(DBKEY, JSON.stringify(data));
+    return data;
+  }
+  async function simpanDatabase(data, revision) {
+    var initializing = revision === null;
+    var result = await permintaan("/api/data", {
+      method: initializing ? "POST" : "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data: data, revision: revision }),
+    });
+    revisionDB = result.revision;
+    databasePerluDiinisialisasi = false;
+    return result.revision;
+  }
+  var halamanLogin = /login(\.html)?$/i.test(location.pathname);
+  var siap = halamanLogin ? Promise.resolve(null) : permintaan("/api/auth/me").then(function (result) {
+    userAktif = result.user;
+    return userAktif;
+  }).catch(function (error) {
+    if (error.message === "Sesi tidak berlaku.") {
+      try { localStorage.removeItem(DBKEY); } catch (storageError) { console.error("Cache database lokal gagal dibersihkan:", storageError); }
+      return null;
+    }
+    throw error;
+  });
 
   window.Auth = {
     user: baca,
     isAdmin: function () { var s = baca(); return !!s && s.peran === "Admin"; },
     attempt: coba,
-    login: masuk,
     logout: keluar,
     hash: function (pw) { var salt = acak(); return { salt: salt, hash: hashPw(pw, salt) }; },
-    SISTEM_USER: SISTEM.username,
+    SISTEM_USER: "admin",
     MAKS: MAKS,
+    ready: siap,
+    updateUI: updateUserUI,
+    loadDatabase: muatDatabase,
+    saveDatabase: simpanDatabase,
+    get databaseRevision() { return revisionDB; },
+    get databaseNeedsInitialization() { return databasePerluDiinisialisasi; },
     _sha256: sha256, _hashPw: hashPw, // dipakai untuk pengujian
   };
 
-  /* ---------- penjaga halaman ---------- */
-  var u = baca();
-  if (!halamanLogin && !u) { location.replace("login.html"); return; }   // belum login -> ke halaman login
-  if (halamanLogin && u) { location.replace("index.html"); return; }     // sudah login -> langsung ke aplikasi
-  if (halamanLogin) return;
-
-  var h = document.getElementById("authHide"); if (h) h.remove();        // tampilkan halaman
-
-  // Tombol Back setelah logout (halaman dari cache) -> periksa ulang
-  window.addEventListener("pageshow", function (e) { if (e.persisted && !baca()) location.replace("login.html"); });
-  // Logout / akun dinonaktifkan di tab lain -> tab ini ikut keluar
-  window.addEventListener("storage", function (e) { if ((e.key === KEY || e.key === DBKEY) && !baca()) location.replace("login.html"); });
-  window.addEventListener("focus", function () { if (!baca()) location.replace("login.html"); });
-  setInterval(function () { if (!baca()) location.replace("login.html"); }, 60000);
-
-  document.addEventListener("DOMContentLoaded", function () {
+  function updateUserUI() {
     var s = baca(); if (!s) return;
     var n = document.getElementById("userName"); if (n) n.textContent = s.nama;
     var p = document.getElementById("userPill"); if (p) p.title = s.nama + " (" + s.peran + ")";
     // Manajemen Pengguna & Daftar Dokter hanya untuk Admin
     var ub = document.getElementById("userBtn"); if (ub && s.peran !== "Admin") ub.hidden = true;
     var out = document.getElementById("logoutBtn");
-    if (out) out.addEventListener("click", function () {
-      var nama = typeof esc === "function" ? esc(s.nama) : s.nama;
-      if (typeof confirmBox === "function")
-        confirmBox("Keluar dari Akreva", "Anda akan keluar dari akun <b>" + nama + "</b>. Anda perlu masuk lagi untuk membuka aplikasi.", "Ya, Keluar", keluar);
-      else if (confirm("Keluar dari akun?")) keluar();
-    });
-  });
+    if (out && !out.dataset.authBound) {
+      out.dataset.authBound = "1";
+      out.addEventListener("click", function () {
+        var nama = typeof esc === "function" ? esc(s.nama) : s.nama;
+        if (typeof confirmBox === "function")
+          confirmBox("Keluar dari Akreva", "Anda akan keluar dari akun <b>" + nama + "</b>. Anda perlu masuk lagi untuk membuka aplikasi.", "Ya, Keluar", keluar);
+        else if (confirm("Keluar dari akun?")) keluar();
+      });
+    }
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", updateUserUI);
+  else updateUserUI();
+  if (!halamanLogin) {
+    var periksaSesi = function () {
+      permintaan("/api/auth/me").then(function (result) {
+        userAktif = result.user;
+      }).catch(function (error) {
+        if (error.message === "Sesi tidak berlaku.") {
+          userAktif = null;
+          try { localStorage.removeItem(DBKEY); } catch (storageError) { console.error("Cache database lokal gagal dibersihkan:", storageError); }
+          location.replace("login.html");
+        } else console.error("Pemeriksaan sesi gagal:", error);
+      });
+    };
+    window.addEventListener("focus", periksaSesi);
+    setInterval(periksaSesi, 60000);
+  }
 })();
